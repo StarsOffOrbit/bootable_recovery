@@ -31,6 +31,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <memory>
 #include <string>
 #include <thread>
@@ -57,6 +58,85 @@ enum DirectRenderManager {
     DRM_INNER,
     DRM_OUTER,
 };
+
+namespace {
+constexpr uint8_t kHeaderDarkR = 0x60;
+constexpr uint8_t kHeaderDarkG = 0xa5;
+constexpr uint8_t kHeaderDarkB = 0xfa;
+constexpr uint8_t kAccentR = 0x90;
+constexpr uint8_t kAccentG = 0xca;
+constexpr uint8_t kAccentB = 0xf9;
+constexpr uint8_t kAccentTextR = 0x0f;
+constexpr uint8_t kAccentTextG = 0x17;
+constexpr uint8_t kAccentTextB = 0x2a;
+
+void DrawRoundedRect(const DrawInterface& draw, int left, int top, int right, int bottom,
+                     int radius_top, int radius_bottom) {
+  if (right <= left || bottom <= top) return;
+  int width = right - left;
+  int height = bottom - top;
+  int r_top = std::min(radius_top, std::min(width / 2, height / 2));
+  int r_bottom = std::min(radius_bottom, std::min(width / 2, height / 2));
+  if (r_top <= 0 && r_bottom <= 0) {
+    draw.DrawFill(left, top, right, bottom);
+    return;
+  }
+
+  int top_band = top + r_top;
+  int bottom_band = bottom - r_bottom;
+  if (top_band < bottom_band) {
+    draw.DrawFill(left, top_band, right, bottom_band);
+  }
+
+  if (r_top > 0) {
+    for (int y = 0; y < r_top; ++y) {
+      int dy = r_top - y;
+      int dx = static_cast<int>(std::sqrt(r_top * r_top - dy * dy));
+      int x_off = r_top - dx;
+      draw.DrawFill(left + x_off, top + y, right - x_off, top + y + 1);
+    }
+  }
+
+  if (r_bottom > 0) {
+    for (int y = 0; y < r_bottom; ++y) {
+      int dy = r_bottom - y;
+      int dx = static_cast<int>(std::sqrt(r_bottom * r_bottom - dy * dy));
+      int x_off = r_bottom - dx;
+      draw.DrawFill(left + x_off, bottom - y - 1, right - x_off, bottom - y);
+    }
+  }
+}
+
+std::vector<std::string> WrapTextLines(const std::vector<std::string>& lines, size_t max_cols) {
+  std::vector<std::string> out;
+  if (max_cols == 0) {
+    max_cols = 1;
+  }
+  for (const auto& line : lines) {
+    size_t next_start = 0;
+    while (next_start < line.size()) {
+      std::string sub = line.substr(next_start, max_cols + 1);
+      if (sub.size() <= max_cols) {
+        next_start += sub.size();
+      } else {
+        size_t last_space = sub.find_last_of(" \t\n");
+        if (last_space == std::string::npos) {
+          sub.resize(max_cols);
+          next_start += max_cols;
+        } else {
+          sub.resize(last_space);
+          next_start += last_space + 1;
+        }
+      }
+      out.emplace_back(std::move(sub));
+    }
+    if (line.empty()) {
+      out.emplace_back();
+    }
+  }
+  return out;
+}
+}  // namespace
 
 // Return the current time as a double (including fractions of a second).
 static double now() {
@@ -186,32 +266,55 @@ int TextMenu::DrawHeader(int x, int y) const {
 int TextMenu::DrawItems(int x, int y, int screen_width, bool long_press) const {
   int offset = 0;
   int padding = draw_funcs_.MenuItemPadding();
+  int base_height = char_height_ + 2 * padding + padding / 2;
+  int spacing = std::max(1, padding / 5);
+  int item_height = base_height + spacing;
+  int inset_y = std::max(1, padding / 10);
+  constexpr int kMenuIndent = 24;  // Match ScreenRecoveryUI::kMenuIndent.
+  int text_inset = std::max(6, draw_funcs_.MenuCharWidth() + draw_funcs_.MenuCharWidth() / 2);
+  int base_margin = std::max(0, x - kMenuIndent) + (kMenuIndent * 2);
+  int side_margin = std::max(base_margin, text_inset);
+  int button_left = x;
+  int button_right = screen_width - x;
+  int text_x = button_left + side_margin;
+  int menu_char_height = draw_funcs_.MenuCharHeight();
+  int gap = spacing / 2;
+  int radius_large = std::max(6, (item_height - 2 * inset_y) / 3);
+  int radius_small = std::max(2, (item_height - 2 * inset_y) / 8);
+  radius_large = std::min(radius_large, (item_height - 2 * inset_y) / 2);
+  radius_small = std::min(radius_small, radius_large);
 
   draw_funcs_.SetColor(UIElement::MENU);
-  offset += draw_funcs_.DrawHorizontalRule(y + offset) + 4;
 
   int item_container_offset = offset; // store it for drawing scrollbar on most top
 
   for (size_t i = MenuStart(); i < MenuEnd(); ++i) {
-    if (i == selection()) {
-      // Draw the highlight bar.
+    bool is_selected = (i == selection());
+    if (is_selected) {
       draw_funcs_.SetColor(long_press ? UIElement::MENU_SEL_BG_ACTIVE : UIElement::MENU_SEL_BG);
+    } else {
+      draw_funcs_.SetColor(UIElement::MENU_BG);
+    }
 
-      int bar_height = padding + char_height_ + padding;
-      draw_funcs_.DrawHighlightBar(0, y + offset, screen_width, bar_height);
+    int radius_top = (i == MenuStart()) ? radius_large : radius_small;
+    int radius_bottom = (i + 1 == MenuEnd()) ? radius_large : radius_small;
+    DrawRoundedRect(draw_funcs_, button_left, y + offset + gap + inset_y, button_right,
+                    y + offset + gap + base_height - inset_y, radius_top, radius_bottom);
 
+    if (i == selection()) {
       // Colored text for the selected item.
       draw_funcs_.SetColor(UIElement::MENU_SEL_FG);
+    } else {
+      draw_funcs_.SetColor(UIElement::MENU);
     }
-    offset += draw_funcs_.DrawTextLine(x, y + offset, TextItem(i), false /* bold */);
-
-    draw_funcs_.SetColor(UIElement::MENU);
+    int text_y = y + offset + gap + (base_height - menu_char_height) / 2;
+    gr_text(gr_menu_font(), text_x, text_y, TextItem(i).c_str(), false /* bold */);
+    offset += item_height;
   }
-  offset += draw_funcs_.DrawHorizontalRule(y + offset);
 
   std::string unused;
   if (ItemsOverflow(&unused)) {
-    int container_height = max_display_items_ * (2 * padding + char_height_);
+    int container_height = max_display_items_ * item_height;
     int bar_height = container_height / (text_items_.size() - max_display_items_ + 1);
     int start_y = y + item_container_offset + bar_height * menu_start_;
     draw_funcs_.SetColor(UIElement::SCROLLBAR);
@@ -579,7 +682,8 @@ void ScreenRecoveryUI::draw_foreground_locked() {
   }
 }
 
-/* pixel green: #a7be3c */
+/* recovery accent: #90CAF9
+   fastbootd dark: #E65100 */
 void ScreenRecoveryUI::SetColor(UIElement e) const {
   switch (e) {
     case UIElement::BATTERY_LOW:
@@ -589,23 +693,38 @@ void ScreenRecoveryUI::SetColor(UIElement e) const {
         gr_color(0xc7, 0x15, 0x85, 255);
       break;
     case UIElement::INFO:
-        gr_color(167, 190, 60, 255);
+      if (fastbootd_logo_enabled_)
+        gr_color(0xfd, 0xd8, 0x35, 255);
+      else
+        gr_color(kHeaderDarkR, kHeaderDarkG, kHeaderDarkB, 255);
       break;
     case UIElement::HEADER:
-        gr_color(167, 190, 60, 255);
+      gr_color(kHeaderDarkR, kHeaderDarkG, kHeaderDarkB, 255);
       break;
     case UIElement::MENU:
       gr_color(0xd8, 0xd8, 0xd8, 255);
       break;
+    case UIElement::MENU_BG:
+      gr_color(0x20, 0x20, 0x20, 220);
+      break;
     case UIElement::MENU_SEL_BG:
     case UIElement::SCROLLBAR:
-        gr_color(167, 190, 60, 255);
+      if (fastbootd_logo_enabled_)
+        gr_color(0xe6, 0x51, 0x00, 255);
+      else
+        gr_color(kAccentR, kAccentG, kAccentB, 255);
       break;
     case UIElement::MENU_SEL_BG_ACTIVE:
-      gr_color(0, 156, 100, 255);
+      if (fastbootd_logo_enabled_)
+        gr_color(0xe6, 0x51, 0x00, 255);
+      else
+        gr_color(kAccentR, kAccentG, kAccentB, 255);
       break;
     case UIElement::MENU_SEL_FG:
-        gr_color(0xd8, 0xd8, 0xd8, 255);
+      if (fastbootd_logo_enabled_)
+        gr_color(0, 0, 0, 255);
+      else
+        gr_color(kAccentTextR, kAccentTextG, kAccentTextB, 255);
       break;
     case UIElement::LOG:
       gr_color(196, 196, 196, 255);
@@ -744,10 +863,63 @@ int ScreenRecoveryUI::DrawTextLine(int x, int y, const std::string& line, bool b
   return char_height_ + 4;
 }
 
+int ScreenRecoveryUI::DrawInfoTextLine(int x, int y, const std::string& line, bool bold) const {
+  const GRFont* font = gr_sys_font();
+  GRFont info_font{};
+  int line_height = char_height_;
+  if (info_font_surface_) {
+    info_font.texture = info_font_surface_.get();
+    info_font.char_width = info_char_width_;
+    info_font.char_height = info_char_height_;
+    font = &info_font;
+    line_height = info_char_height_;
+  }
+  gr_text(font, x, y, line.c_str(), bold);
+  return line_height + 4;
+}
+
 int ScreenRecoveryUI::DrawTextLines(int x, int y, const std::vector<std::string>& lines) const {
   int offset = 0;
   for (const auto& line : lines) {
     offset += DrawTextLine(x, y + offset, line, false);
+  }
+  return offset;
+}
+
+int ScreenRecoveryUI::DrawInfoTextLineTight(int x, int y, const std::string& line,
+                                            bool bold) const {
+  const GRFont* font = gr_sys_font();
+  GRFont info_font{};
+  int line_height = char_height_;
+  if (info_font_surface_) {
+    info_font.texture = info_font_surface_.get();
+    info_font.char_width = info_char_width_;
+    info_font.char_height = info_char_height_;
+    font = &info_font;
+    line_height = info_char_height_;
+  }
+  if (font == nullptr || font->char_width <= 0) {
+    return DrawInfoTextLine(x, y, line, bold);
+  }
+  int advance = font->char_width;
+  int tighten = std::max(1, font->char_width / 8);
+  if (advance > tighten) {
+    advance -= tighten;
+  }
+  int cur_x = x;
+  for (unsigned char ch : line) {
+    char s[2] = { static_cast<char>(ch), 0 };
+    gr_text(font, cur_x, y, s, bold);
+    cur_x += advance;
+  }
+  return line_height + 4;
+}
+
+int ScreenRecoveryUI::DrawInfoTextLinesTight(int x, int y,
+                                             const std::vector<std::string>& lines) const {
+  int offset = 0;
+  for (const auto& line : lines) {
+    offset += DrawInfoTextLineTight(x, y + offset, line, false);
   }
   return offset;
 }
@@ -822,29 +994,112 @@ void ScreenRecoveryUI::draw_menu_and_text_buffer_locked(
   int y = margin_height_;
 
   if (menu_) {
-    auto& logo = fastbootd_logo_enabled_ ? fastbootd_logo_ : default_logo;
-    auto logo_width = gr_get_width(logo.get());
-    auto logo_height = gr_get_height(logo.get());
+    GRSurface* logo = fastbootd_logo_enabled_ ? fastbootd_logo_.get() : default_logo.get();
+    auto logo_width = gr_get_width(logo);
+    auto logo_height = gr_get_height(logo);
     auto centered_x = ScreenWidth() / 2 - logo_width / 2;
-    DrawSurface(logo.get(), 0, 0, logo_width, logo_height, centered_x, y);
+    DrawSurface(logo, 0, 0, logo_width, logo_height, centered_x, y);
     y += logo_height;
-
-    if (!menu_->IsMain()) {
-      auto icon_w = gr_get_width(back_icon_.get());
-      auto icon_h = gr_get_height(back_icon_.get());
-      auto icon_x = centered_x / 2 - icon_w / 2;
-      auto icon_y = y - logo_height / 2 - icon_h / 2;
-      gr_blit(back_icon_sel_ && menu_->selection() == -1 ? back_icon_sel_.get() : back_icon_.get(),
-              0, 0, icon_w, icon_h, icon_x, icon_y);
-    }
 
     int x = margin_width_ + kMenuIndent;
     if (!title_lines_.empty()) {
       SetColor(UIElement::INFO);
-      y += DrawTextLines(x, y, title_lines_);
+      int info_char_width = info_char_width_ > 0 ? info_char_width_ : char_width_;
+      int info_advance = info_char_width;
+      int info_tighten = std::max(1, info_char_width / 8);
+      if (info_advance > info_tighten) info_advance -= info_tighten;
+      int title_width = ScreenWidth() - x - margin_width_;
+      if (!is_battery_less)
+        title_width -= 2 * info_char_width + 5 * info_advance + MenuItemPadding();
+      size_t title_cols = static_cast<size_t>(std::max(1, title_width / std::max(1, info_advance)));
+      y += DrawInfoTextLinesTight(x, y, WrapTextLines(title_lines_, title_cols));
+      y += MenuItemPadding();
     }
-    y += menu_->DrawHeader(x, y);
-    menu_start_y_ = y + 12; // Skip horizontal rule and some margin
+    back_button_rect_valid_ = false;
+    int header_offset = 0;
+    const auto* text_headers = menu_->TextHeaders();
+    if (text_headers != nullptr && !text_headers->empty()) {
+      const int menu_char_width = MenuCharWidth();
+      const int text_inset = std::max(6, menu_char_width + menu_char_width / 2);
+      const int base_margin = std::max(0, x - kMenuIndent) + (kMenuIndent * 2);
+      const int side_margin = std::max(base_margin, text_inset);
+      const int button_left = side_margin;
+      const int button_right = ScreenWidth() - side_margin;
+      int header_text_x = button_left + side_margin;
+
+      GRSurface* back_icon = back_icon_.get();
+      GRSurface* back_icon_sel = back_icon_sel_.get();
+      const int icon_w = gr_get_width(back_icon);
+      const int icon_h = gr_get_height(back_icon);
+      int icon_bg = std::max(icon_w, icon_h);
+      const int header_char_width = header_char_width_ > 0 ? header_char_width_ : menu_char_width;
+      const int header_char_height =
+          header_char_height_ > 0 ? header_char_height_ : menu_char_height_;
+      const int min_gap = std::max(MenuItemPadding(), header_char_width / 2);
+      const int min_icon_bg = std::max(icon_w, icon_h);
+      if (side_margin > min_gap + min_icon_bg) {
+        icon_bg = std::min(icon_bg, side_margin - min_gap);
+      }
+      header_text_x = std::max(header_text_x, button_left + icon_bg + min_gap);
+
+      const int header_max_width = std::max(0, button_right - header_text_x);
+      const size_t header_cols =
+          header_char_width > 0
+              ? static_cast<size_t>(std::max(1, header_max_width / header_char_width))
+              : 1;
+      const auto header_lines = WrapTextLines(*text_headers, header_cols);
+      const int line_spacing = std::max(2, header_char_height / 3);
+      const int line_height = header_char_height + line_spacing;
+      const int text_height =
+          header_lines.empty() ? 0
+                               : line_height * static_cast<int>(header_lines.size()) - line_spacing;
+
+      int header_height = text_height;
+      if (!menu_->IsMain()) {
+        header_height = std::max(header_height, icon_bg);
+      }
+
+      const int header_top = y;
+      const int text_y = header_top + (header_height - text_height) / 2;
+      const int icon_bg_y = header_top + (header_height - icon_bg) / 2;
+
+      if (!menu_->IsMain()) {
+        const int icon_x = button_left + (icon_bg - icon_w) / 2;
+        const int icon_y = icon_bg_y + (icon_bg - icon_h) / 2;
+        gr_blit(back_icon_sel && menu_->selection() == -1 ? back_icon_sel : back_icon, 0, 0, icon_w,
+                icon_h, icon_x, icon_y);
+        back_button_rect_ = { button_left, icon_bg_y, button_left + icon_bg, icon_bg_y + icon_bg };
+        back_button_rect_valid_ = true;
+      }
+
+      SetColor(UIElement::HEADER);
+      for (size_t i = 0; i < header_lines.size(); ++i) {
+        gr_text(gr_header_font(), header_text_x, text_y + static_cast<int>(i) * line_height,
+                header_lines[i].c_str(), false);
+      }
+
+      const int header_bottom_spacing = std::max(4, MenuItemPadding() / 2);
+      header_offset = header_height + header_bottom_spacing;
+    } else {
+      if (!menu_->IsMain()) {
+        GRSurface* back_icon = back_icon_.get();
+        GRSurface* back_icon_sel = back_icon_sel_.get();
+        const int icon_w = gr_get_width(back_icon);
+        const int icon_h = gr_get_height(back_icon);
+        const int icon_x = centered_x / 2 - icon_w / 2;
+        const int icon_y = y - logo_height / 2 - icon_h / 2;
+        gr_blit(back_icon_sel && menu_->selection() == -1 ? back_icon_sel : back_icon, 0, 0, icon_w,
+                icon_h, icon_x, icon_y);
+        back_button_rect_ = { icon_x, icon_y, icon_x + icon_w, icon_y + icon_h };
+        back_button_rect_valid_ = true;
+      }
+      header_offset = menu_->DrawHeader(x, y);
+      if (header_offset > 0) {
+        header_offset += std::max(MenuItemPadding(), (MenuItemPadding() * 3) / 4);
+      }
+    }
+    y += header_offset;
+    menu_start_y_ = y;
     menu_->SetMenuHeight(std::max(0, ScreenHeight() - menu_start_y_));
     y += menu_->DrawItems(x, y, ScreenWidth(), IsLongPress());
     if (!help_message.empty()) {
@@ -872,6 +1127,13 @@ void ScreenRecoveryUI::draw_battery_capacity_locked() {
   int x;
   int y = margin_height_ + gr_get_height(default_logo.get());
   int icon_x, icon_y, icon_h, icon_w;
+  int info_char_width = info_char_width_ > 0 ? info_char_width_ : char_width_;
+  int info_char_height = info_char_height_ > 0 ? info_char_height_ : char_height_;
+  int info_advance = info_char_width;
+  int info_tighten = std::max(1, info_char_width / 8);
+  if (info_advance > info_tighten) {
+    info_advance -= info_tighten;
+  }
 
   if (is_battery_less) return;
 
@@ -885,41 +1147,41 @@ void ScreenRecoveryUI::draw_battery_capacity_locked() {
 
   if (menu_) {
     // Battery icon
-    x = (ScreenWidth() - margin_width_ * 2 - kMenuIndent) - char_width_;
+    x = (ScreenWidth() - margin_width_ * 2 - kMenuIndent) - info_char_width;
 
     SetColor(UIElement::INFO);
 
     // Top
-    icon_x = x + char_width_ / 3;
+    icon_x = x + info_char_width / 3;
     icon_y = y;
-    icon_w = char_width_ / 3;
-    icon_h = char_height_ / 12;
+    icon_w = info_char_width / 3;
+    icon_h = info_char_height / 12;
     gr_fill(icon_x, icon_y, icon_x + icon_w, icon_y + icon_h);
 
     // Main rect
     icon_x = x;
     icon_y = y + icon_h;
-    icon_w = char_width_;
-    icon_h = char_height_ - (char_height_ / 12);
+    icon_w = info_char_width;
+    icon_h = info_char_height - (info_char_height / 12);
     gr_fill(icon_x, icon_y, icon_x + icon_w, icon_y + icon_h);
 
     // Capacity
     if (batt_capacity_ <= 15) SetColor(UIElement::BATTERY_LOW);
-    icon_x = x + char_width_ / 6;
-    icon_y = y + char_height_ / 12;
-    icon_w = char_width_ - (2 * char_width_ / 6);
-    icon_h = char_height_ - (3 * char_height_ / 12);
+    icon_x = x + info_char_width / 6;
+    icon_y = y + info_char_height / 12;
+    icon_w = info_char_width - (2 * info_char_width / 6);
+    icon_h = info_char_height - (3 * info_char_height / 12);
     int cap_h = icon_h * batt_capacity_ / 100;
     gr_fill(icon_x, icon_y + icon_h - cap_h, icon_x + icon_w, icon_y + icon_h);
     gr_color(0, 0, 0, 255);
     gr_fill(icon_x, icon_y, icon_x + icon_w, icon_y + icon_h - cap_h);
 
-    x -= char_width_;  // Separator
+    x -= info_char_width;  // Separator
 
     // Battery text
     SetColor(UIElement::INFO);
-    x -= batt_capacity.size() * char_width_;
-    DrawTextLine(x, icon_y, batt_capacity.c_str(), false);
+    x -= batt_capacity.size() * info_advance;
+    DrawInfoTextLineTight(x, icon_y, batt_capacity.c_str(), false);
   }
 }
 
@@ -1101,6 +1363,28 @@ bool ScreenRecoveryUI::InitTextParams() {
   }
   gr_font_size(gr_sys_font(), &char_width_, &char_height_);
   gr_font_size(gr_menu_font(), &menu_char_width_, &menu_char_height_);
+  if (gr_header_font() == nullptr ||
+      gr_font_size(gr_header_font(), &header_char_width_, &header_char_height_) != 0) {
+    header_char_width_ = menu_char_width_;
+    header_char_height_ = menu_char_height_;
+  }
+  info_char_width_ = char_width_;
+  info_char_height_ = char_height_;
+  info_font_surface_.reset();
+  const bool prefer_large_info_font = (char_width_ >= 18 || char_height_ >= 32);
+  const char* preferred = prefer_large_info_font ? "font_info_18" : "font_info_12";
+  const char* fallback = prefer_large_info_font ? "font_info_12" : "font_info_18";
+  GRSurface* info_surface = nullptr;
+  if (res_create_alpha_surface(preferred, &info_surface) != 0) {
+    if (res_create_alpha_surface(fallback, &info_surface) != 0) {
+      info_surface = nullptr;
+    }
+  }
+  if (info_surface) {
+    info_font_surface_.reset(info_surface);
+    info_char_width_ = info_surface->width / 96;
+    info_char_height_ = info_surface->height / 2;
+  }
   text_rows_ = (ScreenHeight() - margin_height_ * 2) / char_height_;
   text_cols_ = (ScreenWidth() - margin_width_ * 2) / char_width_;
   return true;
@@ -1517,17 +1801,9 @@ int ScreenRecoveryUI::SelectMenu(const Point& p) {
   std::lock_guard<std::mutex> lg(updateMutex);
   if (menu_) {
     if (!menu_->IsMain()) {
-      // Back arrow hitbox
-      const static int logo_width = gr_get_width(default_logo.get());
-      const static int logo_height = gr_get_height(default_logo.get());
-      const static int icon_w = gr_get_width(back_icon_.get());
-      const static int icon_h = gr_get_height(back_icon_.get());
-      const static int centered_x = ScreenWidth() / 2 - logo_width / 2;
-      const static int icon_x = centered_x / 2 - icon_w / 2;
-      const static int icon_y = margin_height_ + logo_height / 2 - icon_h / 2;
-
-      if (point.x() >= icon_x && point.x() <= icon_x + icon_w &&
-          point.y() >= icon_y && point.y() <= icon_y + icon_h) {
+      if (back_button_rect_valid_ && point.x() >= back_button_rect_.left &&
+          point.x() <= back_button_rect_.right && point.y() >= back_button_rect_.top &&
+          point.y() <= back_button_rect_.bottom) {
         return Device::kGoBack;
       }
     }

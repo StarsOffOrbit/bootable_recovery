@@ -35,6 +35,7 @@ enum class UIElement {
   BATTERY_LOW,
   HEADER,
   MENU,
+  MENU_BG,
   MENU_SEL_BG,
   MENU_SEL_BG_ACTIVE,
   MENU_SEL_FG,
@@ -109,6 +110,10 @@ class Menu {
   virtual size_t ItemsCount() const = 0;
   virtual bool IsMain() const = 0;
   virtual void SetMenuHeight(int height) = 0;
+  // Returns a pointer to text headers when this is a TextMenu, otherwise nullptr.
+  virtual const std::vector<std::string>* TextHeaders() const {
+    return nullptr;
+  }
 
  protected:
   Menu(size_t initial_selection, const DrawInterface& draw_func);
@@ -133,6 +138,9 @@ class TextMenu : public Menu {
   int DrawHeader(int x, int y) const override;
   int DrawItems(int x, int y, int screen_width, bool long_press) const override;
   size_t ItemsCount() const override;
+  const std::vector<std::string>* TextHeaders() const override {
+    return &text_headers_;
+  }
 
   bool IsMain() const override {
     // Main menus have no headers
@@ -340,7 +348,10 @@ class ScreenRecoveryUI : public RecoveryUI, public DrawInterface {
   int SetSwCallback(int code, int value) override;
 
   int MenuItemHeight() const override {
-    return MenuCharHeight() + 2 * MenuItemPadding();
+    const int padding = MenuItemPadding();
+    const int base = MenuCharHeight() + 2 * padding + padding / 2;
+    const int spacing = std::max(1, padding / 5);
+    return base + spacing;
   }
 
  protected:
@@ -448,6 +459,10 @@ class ScreenRecoveryUI : public RecoveryUI, public DrawInterface {
     return menu_char_height_;
   }
 
+  int DrawInfoTextLine(int x, int y, const std::string& line, bool bold) const;
+  int DrawInfoTextLineTight(int x, int y, const std::string& line, bool bold) const;
+  int DrawInfoTextLinesTight(int x, int y, const std::vector<std::string>& lines) const;
+
   std::unique_ptr<MenuDrawFunctions> menu_draw_funcs_;
 
   // The layout to use.
@@ -507,6 +522,14 @@ class ScreenRecoveryUI : public RecoveryUI, public DrawInterface {
 
   std::unique_ptr<Menu> menu_;
   int menu_start_y_;
+  struct Rect {
+    int left;
+    int top;
+    int right;
+    int bottom;
+  };
+  Rect back_button_rect_{ 0, 0, 0, 0 };
+  bool back_button_rect_valid_{ false };
 
   // An alternate text screen, swapped with 'text_' when we're viewing a log file.
   char** file_viewer_text_;
@@ -520,6 +543,10 @@ class ScreenRecoveryUI : public RecoveryUI, public DrawInterface {
   int char_height_;
   int menu_char_height_;
   int menu_char_width_;
+  int header_char_height_;
+  int header_char_width_;
+  int info_char_height_;
+  int info_char_width_;
 
   // The locale that's used to show the rendered texts.
   std::string locale_;
@@ -536,6 +563,8 @@ class ScreenRecoveryUI : public RecoveryUI, public DrawInterface {
   bool is_graphics_available;
 
   bool is_battery_less;
+
+  std::unique_ptr<GRSurface> info_font_surface_;
 
  private:
   void SetLocale(const std::string&);
